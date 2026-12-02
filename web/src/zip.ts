@@ -29,17 +29,21 @@ async function through(data: Uint8Array, stream: GenericTransformStream): Promis
   return new Uint8Array(await new Response(piped).arrayBuffer());
 }
 
+/** The browser's raw deflate and inflate, for core functions that take a codec. */
+export const deflateRaw = (data: Uint8Array): Promise<Uint8Array> => through(data, new CompressionStream("deflate-raw"));
+export const inflateRaw = (data: Uint8Array): Promise<Uint8Array> => through(data, new DecompressionStream("deflate-raw"));
+
 /** Build a ZIP with one deflated entry per input, in the order given. */
 export function buildZip(entries: readonly ZipEntry[]): Promise<Uint8Array> {
-  return buildZipAsync(entries, (data) => through(data, new CompressionStream("deflate-raw")));
+  return buildZipAsync(entries, deflateRaw);
 }
 
 /** Read every entry of a ZIP, decompressing what needs it. */
 export function readZip(file: Uint8Array): Promise<Map<string, Uint8Array>> {
-  return readZipAsync(file, (data) => through(data, new DecompressionStream("deflate-raw")));
+  return readZipAsync(file, inflateRaw);
 }
 
 /** Every intact entry, and the ones that are not. See `readZipEntriesAsync`. */
 export function readZipEntries(file: Uint8Array): Promise<{ files: Map<string, Uint8Array>; faults: ZipFault[] }> {
-  return readZipEntriesAsync(file, (data) => through(data, new DecompressionStream("deflate-raw")));
+  return readZipEntriesAsync(file, inflateRaw);
 }

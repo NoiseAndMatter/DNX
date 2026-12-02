@@ -1,13 +1,15 @@
 /**
  * What a `.dnx` backup *is*: its version, its manifest, and what the file is called.
  *
- * Split from the browser's `web/src/dnxfile.ts`, which still owns the two functions that build a
- * zip, because those need a compression codec and this does not. A manifest is a shape and a file
- * name is a string, and both are as true on a phone as in a browser.
- *
- * `web/src/dnxfile.ts` re-exports everything here under its old names, so nothing that reads or
- * writes a backup had to learn a second import path.
+ * The two functions that build a zip take the host's compressor, as `archive/zip.ts` does, so a
+ * browser and a phone pack a backup with the same code. `web/src/dnxfile.ts` binds the browser's
+ * and re-exports everything here under its old names, so no page had to learn a second import path.
  */
+
+import { buildZipAsync, type DeflateAsync, type ZipEntry } from "../archive/zip.js";
+import { parsePayload } from "./container.js";
+import { storedProjectEntries } from "./projectfile.js";
+import { isDn1Payload } from "../device/drive.js";
 
 /** The format this file writes. Bumped when a reader would get it wrong, never for new fields. */
 export const DNX_VERSION = 1;
@@ -136,4 +138,26 @@ export function backupFileName(manifest: BackupManifest): string {
   const stamp = manifest.taken.replace(/[:T]/g, "-").replace(/\..*$/, "");
   const device = manifest.device.name.replace(/[^\x20-\x7e]/g, "").replace(/[\\/:*?"<>|]/g, "-");
   return `${device} ${stamp}.dnx`;
+}
+
+/** A project file holding this payload, as the instrument's own files are built. */
+export function projectFile(
+  name: string, firmwareVersion: string, payload: Uint8Array, deflate: DeflateAsync,
+): Promise<Uint8Array> {
+  return buildZipAsync(storedProjectEntries(name, firmwareVersion, payload), deflate);
+}
+
+/** What a project file holding this payload is called: `.dnprj` for a Digitone 1, `.dn2prj` otherwise. */
+export function projectExtensionFor(payload: Uint8Array): ".dnprj" | ".dn2prj" {
+  return isDn1Payload(parsePayload(payload)) ? ".dnprj" : ".dn2prj";
+}
+
+/** Pack a backup into one `.dnx`. The manifest goes first, so a reader meets it before the data. */
+export function packBackup(backup: DeviceBackup, deflate: DeflateAsync): Promise<Uint8Array> {
+  const manifest = new TextEncoder().encode(JSON.stringify(backup.manifest, undefined, 2));
+  const entries: ZipEntry[] = [
+    { name: "manifest.json", data: manifest },
+    ...backup.files.map((f) => ({ name: f.path, data: f.bytes })),
+  ];
+  return buildZipAsync(entries, deflate);
 }
