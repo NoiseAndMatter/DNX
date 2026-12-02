@@ -18,6 +18,9 @@ projects/018 DNX_CAP_01.dn2prj
 soundbanks/A/001 HIDDEN TEARS.dn2snd
 soundbanks/H/256 ...
 kits/A/001 SOLID.dn2kit
+waverider/000 SAW.bin          on a Waverider build only
+wavepool/000 working.bin
+modinfo/000 modinfo.bin
 ```
 
 ## `manifest.json`
@@ -47,8 +50,10 @@ kits/A/001 SOLID.dn2kit
 | `taken` | ISO 8601. Also the sortable part of the file name. |
 | `device.name`, `device.productId` | Which instrument. A restore refuses a backup from another model. |
 | `device.firmwareVersion` | **Absent when the instrument did not answer.** See below. |
-| `contents` | Which kinds were read: `projects`, `soundbanks`, `kits`. |
-| `form` | Always `stored`. See below. |
+| `contents` | Which kinds were read: `projects`, `soundbanks`, `kits`, and on a Waverider build `waverider`, `wavepool`, `modinfo`. |
+| `skipped` | Root directories the drive lists and this backup does not read. `samples` on a Bloom build. |
+| `form` | `stored`, or `mixed` when some entries are raw. See below. |
+| `entries[].form` | `stored` or `raw`: the form this entry was read in. |
 | `entries[].slot` | **The reason the manifest exists.** |
 | `entries[].source` | The +Drive path it came from, which is what a restore writes back to. |
 
@@ -61,7 +66,7 @@ alone cannot be put back, however well named.
 `slot` and `source` carry that. Everything else in the manifest exists so a restore can tell you
 what it is about to overwrite before it does.
 
-## `form` is always `stored`, and a raw backup is not a backup
+## `form`: stored, or mixed on a Waverider build
 
 The +Drive answers one path two ways. Ask with a trailing `0x01` and you get the **stored** payload;
 omit the byte and you get the **expanded image**.
@@ -80,6 +85,33 @@ raw backup is unrestorable by the very tool that made it.
 > rather than failing at the last step of a long operation.
 
 It is also the difference between a backup that takes minutes and one that takes an hour.
+
+A backup of a stock instrument says `stored`. The Waverider roots store the raw form, so a backup of
+a Waverider build says `mixed`, and each entry carries its own `form`. DNX opens a mixed backup only
+when every entry names its form. A DNX older than 2026-12-02 refuses a mixed backup. The owner
+accepted that, because the page always serves the current DNX.
+
+## The Waverider roots, copy only
+
+A Waverider build adds three roots to the +Drive. The backup reads them after projects, sounds and
+kits. Three failed reads in a row end a run, and this order keeps a refusing route from costing the
+sounds and kits.
+
+| root | what is read | why |
+|---|---|---|
+| `/waverider` | every occupied slot of the 256-slot store | the wavetables |
+| `/wavepool` | project slots 0..128 that hold a stored record, slot 0 being the working project | which tables each project plays |
+| `/modinfo/0` | the one 256-byte record | which build was installed |
+
+- **Copy only.** Nothing writes these back yet. A pool names store slots, so a restore must write
+  the store first, then the pools, onto the same build.
+- **`modinfo` is information.** The session refuses a write to it, so it never comes back.
+- **A root that cannot be listed is recorded in `failed`**, and the backup goes on.
+- **`/wavepool` lists all 129 slots.** The firmware sets the used flag only for a slot with a stored
+  record (`wp_list_fill`, `csrc/wrstore/poolroute.c`). A slot with none reads as a pool that follows
+  the store, and the backup leaves it out. This is read from the firmware source and is not yet
+  measured on hardware.
+- **`/samples` is not read.** Core on `main` has no reader for it, so it stays in `skipped`.
 
 ## Empty slots are skipped
 
