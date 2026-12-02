@@ -18,13 +18,15 @@
     "web/src/**/*.ts",
     "packages/core/src/**/*.ts"
   ],
-  // Two directories, not a list of files. The three Node-only modules used to be named here one
+  // Directories, not a list of files. The three Node-only modules used to be named here one
   // by one, so adding a fourth meant remembering to come back — and forgetting would have dragged
   // `node:zlib` into the browser bundle, which fails at page load with an unhelpful error.
-  // `test/web.test.ts` enforces the same boundary from the other side.
+  // `test/web.test.ts` enforces the same boundary from the other side, and its allowed list must
+  // match this one: `src/review` is the review map, which reads files, git and coverage.
   "exclude": [
     "src/cli/**/*.ts",
     "src/node/**/*.ts",
+    "src/review/**/*.ts",
     "test/**/*.ts"
   ]
 }
