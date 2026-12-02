@@ -59,7 +59,7 @@ export interface BackupManifest {
   /**
    * Directories the instrument's +Drive holds that this backup does not know how to read.
    *
-   * **Empty for every instrument known today, and that is the point.** The drive is listed rather
+   * **`["samples"]` on a Bloom build, and empty on a stock instrument.** The drive is listed rather
    * than assumed from the product id, so a firmware adding a fourth directory is discovered — but
    * the reader only handles three, and without this field it would pass over the fourth in silence
    * and still report success. The omission would then surface at restore time, which is the worst

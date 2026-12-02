@@ -74,13 +74,18 @@ import { type ConnectedDevice } from "./identify.js";
 import { IDS_FOR, type MessageIds } from "./messageids.js";
 import { extensionsFor } from "../project/objectextensions.js";
 import { DNX_VERSION, type BackupEntry, type DeviceBackup } from "../project/dnxfile.js";
+import { listInPages } from "./pagedlisting.js";
+import { readStoreListing } from "./wavepoolread.js";
+import { WAVERIDER, slotPath } from "./waveriderwrite.js";
+import { WAVEPOOL, poolPath } from "./wavepoolwrite.js";
+import { MODINFO_PATH } from "../waverider/modinfo.js";
 
 export class BackupError extends Error {}
 
 /** How a slot read reports itself while it runs. */
 /** One kind of thing, and how far through it the read has got. */
 export interface BackupStage {
-  /** `projects`, `soundbanks` or `kits`. */
+  /** `projects`, `soundbanks`, `kits`, `waverider`, `wavepool` or `modinfo`. */
   kind: string;
   done: number;
   total: number;
@@ -208,18 +213,27 @@ async function driveKinds(transport: ApiTransport, ids: MessageIds): Promise<Set
  * Everything on the +Drive worth reading, in the order it will be read.
  *
  * Projects first, because they are the thing somebody is most afraid of losing and a backup that
- * is interrupted should have them. Sounds and kits follow.
+ * is interrupted should have them. Sounds and kits follow, then the roots a Waverider build adds.
  */
+/**
+ * The roots a Waverider build adds, read in this order. `samples` is not here: core on `main` has
+ * no reader for it, so it stays in `skipped`.
+ */
+const MOD_ROOTS = ["waverider", "wavepool", "modinfo"] as const;
+
+/** Every kind a backup reads when the caller does not choose. */
+const ALL_KINDS = ["projects", "soundbanks", "kits", ...MOD_ROOTS];
+
 /**
  * The +Drive directories this backup knows how to read.
  *
  * Anything else on the drive is reported rather than ignored — see `skipped` below.
  */
-const HANDLED = new Set(["projects", "soundbanks", "kits"]);
+const HANDLED = new Set(["projects", "soundbanks", "kits", ...MOD_ROOTS]);
 
 async function everything(
   transport: ApiTransport, ids: MessageIds, kinds: readonly string[], sound: string,
-): Promise<{ items: DriveItem[]; contents: string[]; skipped: string[] }> {
+): Promise<{ items: DriveItem[]; contents: string[]; skipped: string[]; failed: ListFailure[] }> {
   const items: DriveItem[] = [];
   const contents: string[] = [];
   const present = await driveKinds(transport, ids);
@@ -237,6 +251,7 @@ async function everything(
    * still cannot read it — that would need the format — but the reader learns it exists.
    */
   const skipped = [...present].filter((name) => !HANDLED.has(name)).sort();
+
 
   if (kinds.includes("soundbanks") && present.has("soundbanks")) {
     let any = false;
@@ -273,7 +288,89 @@ async function everything(
     if (any) contents.push("kits");
   }
 
-  return { items, contents, skipped };
+  /*
+   * **The Waverider roots go last.** Three reads failing in a row end the run, and a route that
+   * refuses on some build must not cost the sounds and kits after it.
+   */
+  const mod = await modItems(transport, ids, kinds, present);
+  items.push(...mod.items);
+  contents.push(...mod.contents);
+
+  return { items, contents, skipped, failed: mod.failed };
+}
+
+/** A directory whose listing failed, so nothing in it was read. */
+interface ListFailure { source: string; name: string; why: string }
+
+/**
+ * The Waverider roots: the wavetable store, each project's pool and the build record.
+ *
+ * **All three are raw**, which `readFormOption` already knows per route, so the read loop needs
+ * nothing new. The manifest then says `"mixed"`, and a reader that only knows `"stored"` refuses
+ * the file. The owner accepted that on 2026-12-02: the page always serves the current DNX.
+ *
+ * **Copy only.** Nothing restores these yet. `modinfo` never will, because the session refuses a
+ * write to it: it is a record of which build was installed when the backup was taken.
+ *
+ * **A listing that fails costs that root, never the projects.** It is recorded the way a slot
+ * that fails to read is, and the backup goes on.
+ *
+ * Which slots are read:
+ * - `/waverider`: the occupied slots of a 256-slot listing, as the Library's store pane lists them.
+ * - `/wavepool`: project slots 0..128 that hold a stored record. The firmware's listing sets the
+ *   used flag for exactly those (`wp_list_fill`, `csrc/wrstore/poolroute.c`). A slot with no
+ *   record reads as a pool that follows the store, which a backup has no reason to keep.
+ * - `/modinfo/0`: the one record.
+ */
+async function modItems(
+  transport: ApiTransport, ids: MessageIds, kinds: readonly string[], present: Set<string>,
+): Promise<{ items: DriveItem[]; contents: string[]; failed: ListFailure[] }> {
+  const items: DriveItem[] = [];
+  const contents: string[] = [];
+  const failed: ListFailure[] = [];
+  const wanted = (root: string): boolean => kinds.includes(root) && present.has(root);
+  const pad = (n: number): string => String(n).padStart(3, "0");
+
+  const listed = async (root: string, list: () => Promise<DriveItem[]>): Promise<void> => {
+    try {
+      const found = await list();
+      items.push(...found);
+      if (found.length > 0) contents.push(root);
+    } catch (error) {
+      failed.push({ source: `/${root}`, name: root, why: `not listed: ${String(error)}` });
+    }
+  };
+
+  if (wanted("waverider")) {
+    await listed("waverider", async () =>
+      (await readStoreListing(transport, ids)).filter((s) => s.occupied).map((s) => ({
+        path: slotPath(s.slot),
+        file: `waverider/${pad(s.slot)} ${safeLeaf(s.name ?? "")}.bin`,
+        name: s.name ?? `slot ${s.slot}`,
+        slot: s.slot,
+        kind: "waverider",
+      })));
+  }
+
+  if (wanted("wavepool")) {
+    await listed("wavepool", async () =>
+      (await listInPages(transport, WAVEPOOL, () => ids.reserve(IDS_FOR.oneMessage), 10_000))
+        .filter((e) => e.occupied === true)
+        .map((e) => ({
+          path: poolPath(e.index),
+          file: `wavepool/${pad(e.index)} ${safeLeaf(e.name)}.bin`,
+          name: e.name.trim() || `pool ${e.index}`,
+          slot: e.index,
+          kind: "wavepool",
+        })));
+  }
+
+  if (wanted("modinfo")) {
+    items.push({ path: MODINFO_PATH, file: "modinfo/000 modinfo.bin", name: "modinfo", slot: 0, kind: "modinfo" });
+    contents.push("modinfo");
+  }
+
+  return { items, contents, failed };
 }
 
 /**
@@ -297,7 +394,7 @@ export async function backupDevice(
   host: BackupHost,
   options: BackupOptions = {},
 ): Promise<{ backup: DeviceBackup; failed: { slot: number; name: string; source: string; why: string }[] }> {
-  const kinds = options.kinds ?? ["projects", "soundbanks", "kits"];
+  const kinds = options.kinds ?? ALL_KINDS;
   const transport = device.api;
   // A backup's file names are the only thing saying which instrument the bytes came off once the
   // zip is open somewhere else.
@@ -340,6 +437,8 @@ export async function backupDevice(
   items.push(...rest.items);
   contents.push(...rest.contents);
 
+  const listFailed = rest.failed;
+
   if (items.length === 0) {
     throw new BackupError(
       listed.length === 0
@@ -350,7 +449,8 @@ export async function backupDevice(
 
   const files: { path: string; bytes: Uint8Array }[] = [];
   const entries: BackupEntry[] = [];
-  const failed: { slot: number; name: string; source: string; why: string }[] = [];
+  const failed: { slot: number; name: string; source: string; why: string }[] =
+    listFailed.map((f) => ({ slot: 0, ...f }));
   const total = items.length;
   let inARow = 0;
   /** The items from `from` on, recorded as not read, and why. */
@@ -467,7 +567,7 @@ export async function backupDevice(
           ...(device.firmwareVersion === undefined ? {} : { firmwareVersion: device.firmwareVersion }),
         },
         contents,
-        // Empty for every instrument known today. Present so a restore can tell "nothing else was
+        // `samples` on a Bloom build, empty on a stock one. Present so a restore can tell "nothing else was
         // there" from "something else was there and this file does not have it".
         skipped: rest.skipped,
         ...(failed.length === 0

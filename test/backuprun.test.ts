@@ -19,7 +19,7 @@ function push32(out: number[], v: number): void {
   out.push((v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
 }
 
-function listing(entries: { name: string; index: number }[]): Uint8Array {
+function listing(entries: { name: string; index: number; empty?: boolean }[]): Uint8Array {
   const parts: number[] = [1];
   push32(parts, 0);
   push32(parts, entries.length + 1);
@@ -29,7 +29,7 @@ function listing(entries: { name: string; index: number }[]): Uint8Array {
     parts.push(0, 0x00, 0x02);
     push32(parts, e.index);
     push32(parts, 1024);
-    parts.push(0x00, 0x12, 1, 1);
+    parts.push(0x00, 0x12, e.empty ? 0 : 1, e.empty ? 0 : 1);
   }
   return Uint8Array.from(parts);
 }
@@ -55,6 +55,9 @@ function drive(options: {
   sounds?: { name: string; index: number }[];
   bad?: string[];
   deadAfter?: number;
+  /** Extra root directories, and what each lists. A path in `unlistable` refuses its listing. */
+  more?: Record<string, { name: string; index: number; empty?: boolean }[]>;
+  unlistable?: string[];
 }): ConnectedDevice & { opened: string[] } {
   const opened: string[] = [];
   const text = (body: Uint8Array): string => new TextDecoder().decode(body).replace(/\0.*$/s, "");
@@ -65,7 +68,10 @@ function drive(options: {
       let reply: Uint8Array;
       if (code === StorageCode.List) {
         const path = text(body);
-        reply = path === "/" ? listing([{ name: "projects", index: 0 }, { name: "soundbanks", index: 1 }])
+        if (options.unlistable?.includes(path)) return Promise.reject(new Error(`cannot list ${path}`));
+        const more = Object.keys(options.more ?? {}).map((name, i) => ({ name, index: i + 2 }));
+        reply = path === "/" ? listing([{ name: "projects", index: 0 }, { name: "soundbanks", index: 1 }, ...more])
+          : path.slice(1) in (options.more ?? {}) ? listing(options.more![path.slice(1)]!)
           : path === "/projects" ? listing(options.projects)
           : path === "/soundbanks/A" ? listing(options.sounds ?? [])
           : listing([]);
@@ -134,4 +140,46 @@ test("a name a folder separator would split stays one file name", async () => {
 
 test("an empty drive is refused, with nothing to save", async () => {
   await assert.rejects(backupDevice(drive({ projects: [] }), { ids: new MessageIds() }), BackupError);
+});
+
+/** A Waverider build's extra roots: two tables, one stored pool, the build record, and samples. */
+const waverider = {
+  waverider: [{ name: "SAW", index: 0 }, { name: "", index: 1, empty: true }, { name: "VOX", index: 5 }],
+  wavepool: [{ name: "working", index: 0 }, { name: "1", index: 1, empty: true }, { name: "2", index: 2 }],
+  modinfo: [{ name: "0", index: 0 }],
+  samples: [],
+};
+
+test("a Waverider build's tables, pools and build record are read after the stock roots", async () => {
+  const device = drive({ projects: projects(1), sounds: [{ name: "S1", index: 1 }], more: waverider });
+  const { backup, failed } = await backupDevice(device, { ids: new MessageIds() });
+
+  assert.deepEqual(failed, []);
+  assert.deepEqual(backup.manifest.entries.map((e) => [e.source, e.form]), [
+    ["/projects/1", "stored"],
+    ["/soundbanks/A/1", "stored"],
+    ["/waverider/0", "raw"],
+    ["/waverider/5", "raw"],
+    ["/wavepool/0", "raw"],
+    ["/wavepool/2", "raw"],
+    ["/modinfo/0", "raw"],
+  ], "an empty store slot and a pool with no stored record are not read");
+  assert.deepEqual(backup.manifest.contents, ["projects", "soundbanks", "waverider", "wavepool", "modinfo"]);
+  assert.deepEqual(backup.manifest.skipped, ["samples"], "core has no samples reader, so it is still named");
+  assert.equal(backup.manifest.form, "mixed");
+  assert.deepEqual(backup.manifest.entries.slice(2).map((e) => e.file), [
+    "waverider/000 SAW.bin", "waverider/005 VOX.bin", "wavepool/000 working.bin", "wavepool/002 2.bin",
+    "modinfo/000 modinfo.bin",
+  ]);
+});
+
+test("a Waverider root that cannot be listed is recorded, and the projects are still read", async () => {
+  const device = drive({ projects: projects(2), more: waverider, unlistable: ["/waverider"] });
+  const { backup, failed } = await backupDevice(device, { ids: new MessageIds() });
+
+  assert.deepEqual(backup.manifest.entries.map((e) => e.source),
+    ["/projects/1", "/projects/2", "/wavepool/0", "/wavepool/2", "/modinfo/0"]);
+  assert.deepEqual(failed.map((f) => f.source), ["/waverider"]);
+  assert.match(failed[0]!.why, /^not listed: /);
+  assert.deepEqual(backup.manifest.failed?.map((f) => f.source), ["/waverider"]);
 });

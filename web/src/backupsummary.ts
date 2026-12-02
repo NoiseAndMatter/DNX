@@ -58,6 +58,9 @@ const LABELS: Record<string, string> = {
   projects: "Projects",
   soundbanks: "Sounds",
   kits: "Kits",
+  waverider: "Wavetables",
+  wavepool: "Wavetable pools",
+  modinfo: "Mod info",
 };
 
 function labelFor(kind: string): string {

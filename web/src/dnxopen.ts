@@ -21,7 +21,7 @@
  * | not a zip, or no `manifest.json` | it is not a backup |
  * | a manifest that is not the shape | the fields a restore reads are not there |
  * | `dnx` newer than this reader | a format we do not know, and guessing at one ends at a write |
- * | `form` other than `"stored"` | **a raw backup cannot be written back at all** |
+ * | `form` other than `"stored"`, or `"mixed"` without a form on every entry | **a raw backup cannot be written back at all** |
  *
  * **Reported, because a damaged backup is still worth most of its contents:** an entry the manifest
  * lists and the zip does not, a file in the zip the manifest never mentioned, and a file whose
@@ -50,7 +50,7 @@ export interface OpenedEntry {
   entry: BackupEntry;
   bytes: Uint8Array;
   /**
-   * The +Drive directory it belongs to: `projects`, `soundbanks` or `kits`.
+   * The +Drive directory it belongs to: `projects`, `soundbanks`, `kits`, or a Waverider root.
    *
    * Read from `source` rather than assumed, so a firmware that adds a fourth arrives as its own
    * name instead of as one of these three.
@@ -191,7 +191,14 @@ export async function openBackup(file: Uint8Array): Promise<OpenedBackup> {
     );
   }
 
-  if (manifest.form !== "stored") {
+  /*
+   * **`"mixed"` opens when every entry says its own form.** A backup of a Waverider build holds
+   * the stock roots in stored form and the Waverider roots raw, and each entry records which. A
+   * mixed manifest with an entry that does not is a file this reader cannot place, so it is refused.
+   */
+  const perEntry = manifest.form === "mixed" &&
+    manifest.entries.every((entry) => entry.form === "stored" || entry.form === "raw");
+  if (manifest.form !== "stored" && !perEntry) {
     throw new DnxError(
       `This backup was taken in ${manifest.form} form, and only the stored form can be written ` +
       "back. It can be opened and read, but nothing in it can be restored to an instrument.",

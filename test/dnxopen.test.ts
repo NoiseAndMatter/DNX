@@ -204,6 +204,22 @@ test("a raw-form backup is refused at the door, not at the write", async () => {
   });
 });
 
+test("a mixed backup opens when every entry names its form, and is refused when one does not", async () => {
+  // A Waverider build's backup: stock roots stored, the Waverider roots raw.
+  const mixed = (forms: ("stored" | "raw" | undefined)[]): DeviceBackup => {
+    const base = backup({ form: "mixed" });
+    base.manifest.entries = base.manifest.entries.map((entry, at) =>
+      forms[at] === undefined ? entry : { ...entry, form: forms[at] });
+    return base;
+  };
+
+  const opened = await openBackup(await packBackup(mixed(["stored", "raw"])));
+  assert.deepEqual(opened.entries.map((e) => e.entry.form), ["stored", "raw"]);
+
+  const unplaced = await packBackup(mixed(["stored", undefined]));
+  await assert.rejects(() => openBackup(unplaced), DnxError);
+});
+
 test("a zip with no manifest is not a backup, and the message says why that matters", async () => {
   const zip = await buildZip([{ name: "001 PRESETS.dn2prj", data: PROJECT }]);
   await assert.rejects(() => openBackup(zip), (error: Error) => {

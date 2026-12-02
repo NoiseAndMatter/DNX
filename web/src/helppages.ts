@@ -140,7 +140,7 @@ this.`,
 | **Library:** kits | no: there are no kits on its +Drive | yes |
 | **Library:** pool audit, and add presets to a pool | the project must be a Digitone II; DNX converts Digitone presets | yes |
 | **Library:** wavetables | no | yes, with the Waverider firmware |
-| **Backup** | projects and sounds | projects, sounds and kits |
+| **Backup** | projects and sounds | projects, sounds and kits; with the Waverider firmware, also wavetables, wavetable pools and mod info |
 | **Probe** | yes | yes |
 
 When two instruments are connected, a list shows them. Choose one instrument in that list.
@@ -271,7 +271,8 @@ date of the backup, and each project, sound and kit. Choose a project to open it
 
 **When you open a backup, DNX does not write to an instrument.** The browser reads the file.
 
-DNX counts and names the sounds and kits, but you cannot use them yet.
+DNX counts and names the sounds and kits, but you cannot use them yet. The same applies to
+wavetables, wavetable pools and mod info in a backup of an instrument with the Waverider firmware.
 
 If a part of the backup is damaged, DNX **names the damaged items at the top**. The other items
 open.
