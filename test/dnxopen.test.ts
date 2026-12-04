@@ -263,3 +263,14 @@ test("a manifest missing a field a restore reads names that field", async () => 
     });
   }
 });
+
+test("core packs and opens a backup with a codec it is handed, as an Android host does", async () => {
+  // Node's zlib stands in for a host that is not a browser. Nothing here touches the web codec.
+  const { deflateRawSync, inflateRawSync } = await import("node:zlib");
+  const { packBackup: pack } = await import("@noiseandmatter/dnx-core/project/dnxfile.js");
+  const { openBackup: open } = await import("@noiseandmatter/dnx-core/project/dnxopen.js");
+  const file = await pack(backup(), (data) => Promise.resolve(new Uint8Array(deflateRawSync(data))));
+  const opened = await open(file, (data) => Promise.resolve(new Uint8Array(inflateRawSync(data))));
+  assert.deepEqual(opened.entries.map((e) => [e.kind, e.entry.name]), [["projects", "PRESETS"], ["soundbanks", "KLAP FP"]]);
+  assert.deepEqual([...opened.entries[0]!.bytes], [...PROJECT]);
+});

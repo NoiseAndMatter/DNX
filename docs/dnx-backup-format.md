@@ -210,11 +210,12 @@ in `packages/core/src/project/checksum.ts`. See `device-storage.md`.
 
 | | |
 |---|---|
-| `web/src/dnxfile.ts` | the format: manifest, naming, packing. No instrument, so a test can read it |
-| `web/src/backup.ts` | the device read |
+| `packages/core/src/project/dnxfile.ts` | the format: manifest, naming, packing. The host passes in its compressor |
+| `packages/core/src/project/dnxopen.ts` | opening a `.dnx`: what is refused and what is reported. The host passes in its decompressor |
+| `packages/core/src/device/backup.ts` | the device read |
+| `web/src/dnxfile.ts`, `web/src/dnxopen.ts` | the same, with the browser's codec bound |
 | `web/src/settings.ts` | the row that starts it |
 | `test/backup.test.ts` | |
 
-The split exists because `backup.ts` reaches Web MIDI through `devicesource.ts`, and importing that
-from a test drags `MIDIInputMap` into the Node typecheck. `driveslot.ts` was split from
-`driveproject.ts` for the same reason.
+Core holds all of it and takes the codec as a parameter, as `archive/zip.ts` does. The browser and
+DNX-GO pack and open a backup with the same code. Each binds its own compression.
